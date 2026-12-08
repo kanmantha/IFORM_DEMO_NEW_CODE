@@ -234,25 +234,36 @@ static string RunBot(string appName, string googleEmail, string googlePassword)
 
         var logsDir = Path.Combine(AppContext.BaseDirectory, "run-logs");
         Directory.CreateDirectory(logsDir);
-        var logPath = Path.Combine(logsDir, $"{appName}-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+        var logPath = Path.Combine(logsDir, $"{appName}-{stamp}.log");
+        var launcherPath = Path.Combine(logsDir, $"{appName}-{stamp}.cmd");
 
-        // Visible console window so user can see progress / complete any manual prompts.
-        // Environment variables pass Google creds to the bot (password is not stored).
+        static string EscBat(string? v) => (v ?? "").Replace("^", "^^").Replace("&", "^&").Replace("|", "^|").Replace("<", "^<").Replace(">", "^>").Replace("%", "%%").Replace("\"", "^\"");
+        var emailLine = string.IsNullOrWhiteSpace(googleEmail) ? "" : $"set \"GOOGLE_EMAIL={EscBat(googleEmail.Trim())}\"";
+        var passLine = string.IsNullOrWhiteSpace(googlePassword) ? "" : $"set \"GOOGLE_PASSWORD={EscBat(googlePassword)}\"";
+        var script = "@echo off\r\n"
+            + $"cd /d \"{projectDir}\"\r\n"
+            + "set \"DOTNET_NOLOGO=1\"\r\n"
+            + (emailLine.Length > 0 ? emailLine + "\r\n" : "")
+            + (passLine.Length > 0 ? passLine + "\r\n" : "")
+            + $"echo Starting {appName}...\r\n"
+            + "dotnet run\r\n"
+            + "echo.\r\n"
+            + "echo Bot process finished. Press any key to close.\r\n"
+            + "pause >nul\r\n";
+        File.WriteAllText(launcherPath, script, Encoding.UTF8);
+
         var psi = new System.Diagnostics.ProcessStartInfo
         {
             FileName = "cmd.exe",
-            Arguments = $"/c start \"{appName}\" cmd.exe /k \"dotnet run -- --yes\"",
+            Arguments = $"/c start \"{appName}\" cmd.exe /k \"{launcherPath}\"",
             WorkingDirectory = projectDir,
-            UseShellExecute = false,
-            CreateNoWindow = true
+            UseShellExecute = true,
+            CreateNoWindow = false
         };
-        psi.Environment["DOTNET_NOLOGO"] = "1";
-        if (!string.IsNullOrWhiteSpace(googleEmail)) psi.Environment["GOOGLE_EMAIL"] = googleEmail.Trim();
-        if (!string.IsNullOrWhiteSpace(googlePassword)) psi.Environment["GOOGLE_PASSWORD"] = googlePassword; // not stored
 
-        var p = System.Diagnostics.Process.Start(psi);
-        File.WriteAllText(logPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] Launched {appName}\nWorkingDir: {projectDir}\nGoogleEmail: {(string.IsNullOrWhiteSpace(googleEmail) ? "(not set)" : googleEmail.Trim())}\nGooglePassword: {(string.IsNullOrWhiteSpace(googlePassword) ? "(not set - bot may prompt/fail if needed)" : "(provided, not stored)")}\nMode: visible console window + browser\nNote: Complete Google 2FA/CAPTCHA in browser if asked. Bot stops before final Submit.\n");
-        return $"{appName.Replace("AutoApply","")} bot launched. A console window and browser should open on this PC. Complete Google 2FA/CAPTCHA if asked; bot stops before final Submit. Launch log: {logPath}";
+        System.Diagnostics.Process.Start(psi);
+        return $"STARTED: {appName} launched in a separate console window. Complete Google sign-in/CAPTCHA in that window if prompted. If no window appears, run this file manually: {launcherPath}";
     }
     catch (Exception ex)
     {
