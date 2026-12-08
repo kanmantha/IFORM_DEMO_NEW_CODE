@@ -225,7 +225,7 @@ static string RunBot(string appName, string googleEmail, string googlePassword)
     try
     {
         if (IsHostedEnvironment())
-            return "Hosted mode (Render): browser auto-apply bots cannot run on this server. Run the JobApplyDashboard locally on your Windows PC, then click Apply to open the local browser bot.";
+            return "Hosted mode (Render): this server cannot open a browser on your PC, so auto-apply cannot run here. To run it: on your Windows PC open the project folder and run start-dashboard.cmd (or: dotnet run --project JobApplyDashboard --urls http://localhost:5080), then open http://localhost:5080 and click Apply. Render is for resume/log/status management only.";
 
         var projectDir = FindBotProjectDir(appName);
         if (projectDir is null)
@@ -267,7 +267,7 @@ static IResult RunPage(string title, string msg) {
     var head = isError ? "" : $"<meta http-equiv='refresh' content=\"4;url='/?msg={Uri.EscapeDataString(msg)}'\"/>";
     var icon = isError ? "<div style='font-size:34px;margin-bottom:10px'>??</div>" : "<div class='spin'></div>";
     var sub = isError
-        ? "<p class='muted' style='margin:0'>Auto-apply bots open a real browser and can run only on your local Windows PC (not on Render). Start the dashboard locally, then click Apply to launch the bot/browser.</p>"
+        ? "<p class='muted' style='margin:0'>Auto-apply bots open a real browser and can run only on your local Windows PC (not on Render). Run <code>start-dashboard.cmd</code> on your PC, open <code>http://localhost:5080</code>, then click Apply.</p>"
         : "<p class='muted' style='margin:0'>Launching in a separate process on this PC... if Google asks for 2FA/CAPTCHA, complete it in the opened browser. The bot stops before final Submit.</p>";
     var html = "<!doctype html><html><head><meta charset='utf-8'/><meta name='viewport' content='width=device-width,initial-scale=1'/>" +
         head +
@@ -608,7 +608,16 @@ static string DashboardPage(HttpContext ctx, UserStore store) {
 <div class='card' style='margin-top:16px'>
   <h3 class='section-title'>Run Auto-Apply (Local Machine)</h3>
   <div class='small' style='margin-bottom:12px'>Click a button to launch the bot on <b>this local PC</b>. A browser window opens; complete Google sign-in/2FA/CAPTCHA if asked. The bot stops before final Submit for your review. <b>This only works when the dashboard is running locally</b> (not on Render).</div>
-  {(IsHostedEnvironment() ? "<div class='alert-warn' style='margin-bottom:12px'><b>Hosted on Render:</b> Render cannot open a browser on your computer. To auto-apply on Indeed/Glassdoor/LinkedIn, run this dashboard locally on your Windows PC (<code>dotnet run</code> in <code>JobApplyDashboard</code>) and click the buttons there. You can still upload your resume and review logs/status here.</div>" : "")}
+  {(IsHostedEnvironment() ? @"<div class='alert-warn' style='margin-bottom:12px'>
+    <b>Hosted on Render:</b> Render cannot open a browser on your computer, so auto-apply buttons are disabled here.
+    <div style='margin-top:8px'><b>To run auto-apply on your PC (works):</b></div>
+    <ol style='margin:8px 0 0 18px'>
+      <li>On your Windows PC, open this project folder.</li>
+      <li>Double-click <code>start-dashboard.cmd</code> (or run <code>dotnet run --project JobApplyDashboard --urls http://localhost:5080</code>).</li>
+      <li>Open <a href='http://localhost:5080/' target='_blank'>http://localhost:5080/</a>, sign in, upload resume, then click Apply on Indeed/Glassdoor/LinkedIn.</li>
+    </ol>
+    <div class='small' style='margin-top:8px'>You can still upload resume and manage status/logs here on Render. For real browser auto-apply, local PC run is required.</div>
+  </div>" : "")}
   <div style='display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end'>
     <form method='post' action='/run/indeed' class='run-form' data-label='Indeed' style='min-width:280px'>
       <button class='btn btn-primary' type='submit' {(IsHostedEnvironment() ? "disabled title='Run dashboard locally to launch bot'" : "")}><span class='btn-label'>Apply on Indeed (Launch Bot)</span></button>
