@@ -25,16 +25,57 @@ static string Enc(string? s) => System.Net.WebUtility.HtmlEncode(s ?? "");
 
 app.MapGet("/health", () => Results.Ok(new { ok = true, service = "job-apply-dashboard", utc = DateTime.UtcNow }));
 
+static string UploadedResumePath() => Path.Combine(AppContext.BaseDirectory, "data", "resume.pdf");
 static string ResolveResumePath() {
+    var uploaded = UploadedResumePath();
     var candidates = new List<string> {
+        uploaded,
+        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "resume.pdf")),
+        Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "resume.pdf")),
         Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "IndeedAutoApply", "resume.pdf")),
         Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "IndeedAutoApply", "resume.pdf")),
         Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "IndeedAutoApply", "resume.pdf")),
         Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "GlassdoorAutoApply", "resume.pdf")),
+        Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "GlassdoorAutoApply", "resume.pdf")),
+        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "LinkedInAutoApply", "resume.pdf")),
+        Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "LinkedInAutoApply", "resume.pdf")),
         @"C:\Resume\CV_vinod reddy kanmanthareddy.pdf"
     };
     foreach (var c in candidates) if (File.Exists(c)) return c;
-    return candidates[0];
+    return uploaded;
+}
+
+static async Task<IResult> SaveUploadedResumeAsync(HttpContext ctx) {
+    if (!IsAuth(ctx)) return Results.Redirect("/login");
+    var form = await ctx.Request.ReadFormAsync();
+    var file = form.Files["resume"];
+    if (file is null || file.Length == 0) return Results.Redirect("/?msg=" + Uri.EscapeDataString("Please choose a PDF resume to upload."));
+    var ext = Path.GetExtension(file.FileName);
+    if (!ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase)) return Results.Redirect("/?msg=" + Uri.EscapeDataString("Only PDF resumes are supported."));
+    if (file.Length > 10 * 1024 * 1024) return Results.Redirect("/?msg=" + Uri.EscapeDataString("Resume file is too large (max 10 MB)."));
+
+    var dataDir = Path.Combine(AppContext.BaseDirectory, "data");
+    Directory.CreateDirectory(dataDir);
+    var mainPath = Path.Combine(dataDir, "resume.pdf");
+    await using (var fs = File.Create(mainPath)) { await file.CopyToAsync(fs); }
+
+    // also copy to workspace root resume.pdf for convenience
+    try { File.Copy(mainPath, Path.Combine(AppContext.BaseDirectory, "resume.pdf"), overwrite: true); } catch { }
+
+    var copied = new List<string>();
+    foreach (var name in new[] { "IndeedAutoApply", "GlassdoorAutoApply", "LinkedInAutoApply" }) {
+        try {
+            var dir = ResolveBase(name);
+            if (!Directory.Exists(dir)) continue;
+            var dest = Path.Combine(dir, "resume.pdf");
+            File.Copy(mainPath, dest, overwrite: true);
+            copied.Add(name.Replace("AutoApply", ""));
+        } catch { }
+    }
+    var note = copied.Count > 0
+        ? $"Resume uploaded. Copied to: {string.Join(", ", copied)}. This resume will be used for local bot runs."
+        : "Resume uploaded to dashboard storage. On Render this is temporary (ephemeral) and bots cannot run here; for local auto-apply copy this resume into IndeedAutoApply/GlassdoorAutoApply/LinkedInAutoApply folders.";
+    return Results.Redirect("/?msg=" + Uri.EscapeDataString(note));
 }
 
 // CV preview/download endpoints intentionally removed (browser PDF handling caused unwanted download prompts).
@@ -136,20 +177,37 @@ app.MapPost("/profile/password", async (HttpContext ctx) => {
     return Results.Redirect("/profile?msg=" + Uri.EscapeDataString(msg));
 });
 
+app.MapPost("/resume/upload", async (HttpContext ctx) => await SaveUploadedResumeAsync(ctx));
+
+static bool IsHostedEnvironment() =>
+    !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RENDER")) ||
+    !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RENDER_SERVICE_ID"));
+
+static string? FindBotProjectDir(string appName)
+{
+    var baseDir = AppContext.BaseDirectory;
+    var candidates = new[] {
+        Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", appName)),
+        Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", appName)),
+        Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), appName)),
+        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", appName))
+    };
+    return candidates.FirstOrDefault(d => Directory.Exists(d) && File.Exists(Path.Combine(d, appName + ".csproj")));
+}
+
+static bool CanLaunchLocalBots() =>
+    !IsHostedEnvironment() && (FindBotProjectDir("IndeedAutoApply") != null || FindBotProjectDir("GlassdoorAutoApply") != null || FindBotProjectDir("LinkedInAutoApply") != null);
+
 static string RunBot(string appName, string googleEmail, string googlePassword)
 {
     try
     {
-        var baseDir = AppContext.BaseDirectory;
-        var candidates = new[] {
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", appName)),
-            Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", appName)),
-            Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), appName)),
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", appName))
-        };
-        var projectDir = candidates.FirstOrDefault(d => Directory.Exists(d) && File.Exists(Path.Combine(d, appName + ".csproj")));
+        if (IsHostedEnvironment())
+            return "Hosted mode (Render): browser auto-apply bots cannot run on this server. Run the JobApplyDashboard locally on your Windows PC, then click Apply to open the local browser bot.";
+
+        var projectDir = FindBotProjectDir(appName);
         if (projectDir is null)
-            return $"ERROR: {appName} project folder not found. Checked: {string.Join(" | ", candidates)}. Run dashboard from the workspace or start bot manually.";
+            return $"ERROR: {appName} project folder not found on this machine. The auto-apply bot must run locally. Download/run the workspace on your PC and start the dashboard from there.";
 
         var logsDir = Path.Combine(AppContext.BaseDirectory, "run-logs");
         Directory.CreateDirectory(logsDir);
@@ -182,11 +240,18 @@ static string RunBot(string appName, string googleEmail, string googlePassword)
 static IResult RunPage(string title, string msg) {
     var safeMsg = Enc(msg);
     var safeTitle = Enc(title);
+    var lower = (msg ?? "").ToLowerInvariant();
+    var isError = lower.StartsWith("error") || lower.Contains("hosted mode") || lower.Contains("cannot run");
+    var head = isError ? "" : $"<meta http-equiv='refresh' content=\"4;url='/?msg={Uri.EscapeDataString(msg)}'\"/>";
+    var icon = isError ? "<div style='font-size:34px;margin-bottom:10px'>??</div>" : "<div class='spin'></div>";
+    var sub = isError
+        ? "<p class='muted' style='margin:0'>Auto-apply bots open a real browser and can run only on your local Windows PC (not on Render). Start the dashboard locally, then click Apply to launch the bot/browser.</p>"
+        : "<p class='muted' style='margin:0'>Launching in a separate process on this PC... if Google asks for 2FA/CAPTCHA, complete it in the opened browser. The bot stops before final Submit.</p>";
     var html = "<!doctype html><html><head><meta charset='utf-8'/><meta name='viewport' content='width=device-width,initial-scale=1'/>" +
-        $"<meta http-equiv='refresh' content=\"2;url='/?msg={Uri.EscapeDataString(msg)}'\"/>" +
-        $"<title>{safeTitle}</title><style>body{{font-family:'Segoe UI',Arial,sans-serif;background:#f6f8fb;margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center;color:#1f2937}}.card{{background:#fff;padding:28px;border-radius:16px;box-shadow:0 10px 30px rgba(15,23,42,.08);max-width:560px;width:92%}}.spin{{width:42px;height:42px;border:4px solid #fde68a;border-top-color:#d97706;border-radius:50%;animation:sp .8s linear infinite;margin:0 0 16px}}@keyframes sp{{to{{transform:rotate(360deg)}}}}.muted{{color:#6b7280;font-size:14px;line-height:1.6}}.msg{{margin-top:12px;font-size:14px;line-height:1.6}}</style></head>" +
-        $"<body><div class='card'><div class='spin'></div><h2 style='margin:0 0 8px 0'>{safeTitle}</h2><div class='muted'>Please wait... launching the local bot. A browser/console window should open on this PC for Google login and auto-apply. Complete 2FA/CAPTCHA if asked. The bot will stop before final Submit.</div><div class='msg'>{safeMsg}</div><div class='muted' style='margin-top:14px'>Redirecting to dashboard...</div></div></body></html>";
-    return Results.Content(html, "text/html; charset=utf-8");
+        head +
+        $"<title>{safeTitle}</title><style>body{{font-family:'Segoe UI',Arial,sans-serif;background:#f6f8fb;margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center;color:#1f2937}}.card{{background:#fff;padding:28px;border-radius:16px;box-shadow:0 10px 30px rgba(15,23,42,.08);max-width:720px;width:92%}}.spin{{width:42px;height:42px;border:4px solid #e5e7eb;border-top-color:#2563eb;border-radius:50%;animation:sp 1s linear infinite;margin:0 0 14px}}@keyframes sp{{to{{transform:rotate(360deg)}}}}.muted{{color:#6b7280}}.msg{{background:#f8fafc;border:1px solid #e5e7eb;padding:12px;border-radius:10px;white-space:pre-wrap}}</style></head>" +
+        $"<body><div class='card'>{icon}<h2 style='margin:0 0 10px'>{safeTitle}</h2><div class='msg' style='margin:0 0 10px'>{safeMsg}</div>{sub}<p style='margin-top:16px'><a href='/?msg={Uri.EscapeDataString(msg)}'>Go to dashboard now</a></p></div></body></html>";
+    return Results.Content(html, "text/html");
 }
 
 static (string email, string password, string note) ResolveGoogleCreds(UserStore store, HttpContext ctx, string passwordFromForm)
@@ -467,14 +532,22 @@ static string DashboardPage(HttpContext ctx, UserStore store) {
     var cvPath = ResolveResumePath();
     var cvName = Enc(System.IO.Path.GetFileName(cvPath));
     var cvExists = System.IO.File.Exists(cvPath);
-    var cvBlock = cvExists
-        ? $@"<div class='card' style='margin-top:16px'>
-  <div style='display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap'>
-    <div><h3 class='section-title' style='margin:0'>Applied CV / Resume</h3><div class='small'>This CV is used by the local Indeed/Glassdoor bots when applying. (Preview removed to avoid browser download prompts.)</div></div>
+    var cvBlock = $@"<div class='card' style='margin-top:16px'>
+  <div style='display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap'>
+    <div style='min-width:280px;flex:1'>
+      <h3 class='section-title' style='margin:0'>Applied CV / Resume</h3>
+      <div class='small'>Upload the PDF resume you want the bots to use for Indeed, Glassdoor and LinkedIn.</div>
+      <div class='small' style='margin-top:10px'>Current file: <code>{cvName}</code></div>
+      <div class='small'>Resolved path: <code>{Enc(cvPath)}</code></div>
+      {(cvExists ? "" : "<div class='alert-warn' style='margin-top:10px'>No resume file found yet. Upload one below.</div>")}
+      <div class='small' style='margin-top:10px'><b>Local machine:</b> upload copies resume into IndeedAutoApply/GlassdoorAutoApply/LinkedInAutoApply folders. <b>Render:</b> dashboard can store a snapshot, but the auto-apply browser bots cannot run on Render.</div>
+    </div>
+    <form method='post' action='/resume/upload' enctype='multipart/form-data' style='display:flex;gap:8px;align-items:end;flex-wrap:wrap'>
+      <div class='field' style='min-width:260px'><label>Upload resume (PDF)</label><input type='file' name='resume' accept='.pdf,application/pdf' required /></div>
+      <div class='field'><label>&nbsp;</label><button class='btn btn-primary' type='submit'>Upload Resume</button></div>
+    </form>
   </div>
-  <div class='small' style='margin-top:10px'>File: <code>{cvName}</code> &nbsp;|&nbsp; Path: <code>{Enc(cvPath)}</code></div>
-</div>"
-        : $@"<div class='card' style='margin-top:16px'><h3 class='section-title'>Applied CV / Resume</h3><div class='alert-warn'>CV file not found. Expected at: <code>{Enc(cvPath)}</code></div></div>";
+</div>";
 
     var body = $@"
 <div class='grid'>{cards}</div>
@@ -482,19 +555,22 @@ static string DashboardPage(HttpContext ctx, UserStore store) {
 <div class='card' style='margin-top:16px'>
   <h3 class='section-title'>Run Auto-Apply (Local Machine)</h3>
   <div class='small' style='margin-bottom:12px'>Click a button to launch the bot on <b>this local PC</b>. A browser window opens; complete Google sign-in/2FA/CAPTCHA if asked. The bot stops before final Submit for your review. <b>This only works when the dashboard is running locally</b> (not on Render).</div>
+  {(IsHostedEnvironment() ? "<div class='alert-warn' style='margin-bottom:12px'><b>Hosted on Render:</b> Render cannot open a browser on your computer. To auto-apply on Indeed/Glassdoor/LinkedIn, run this dashboard locally on your Windows PC (<code>dotnet run</code> in <code>JobApplyDashboard</code>) and click the buttons there. You can still upload your resume and review logs/status here.</div>" : "")}
   <div style='display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end'>
     <form method='post' action='/run/indeed' class='run-form' data-label='Indeed' style='min-width:280px'>
-      <div class='field' style='margin-bottom:8px'><label>Google password (optional, not saved)</label><input type='password' name='googlePassword' placeholder='Leave blank to type in bot window' autocomplete='off' /></div>
-      <button class='btn btn-primary' type='submit'><span class='btn-label'>Apply on Indeed (Launch Bot)</span></button>
-      <div class='run-status small' style='display:none;margin-top:8px;color:#92400e'><span class='spinner'></span>Launching Indeed bot... please wait (browser/console will open for Google login &amp; applying).</div>
+      <button class='btn btn-primary' type='submit' {(IsHostedEnvironment() ? "disabled title='Run dashboard locally to launch bot'" : "")}><span class='btn-label'>Apply on Indeed (Launch Bot)</span></button>
+      <div class='run-status small' style='display:none;margin-top:8px;color:#92400e'><span class='spinner'></span><span class='run-status-text'></span></div>
     </form>
     <form method='post' action='/run/glassdoor' class='run-form' data-label='Glassdoor' style='min-width:280px'>
-      <div class='field' style='margin-bottom:8px'><label>Google password (optional, not saved)</label><input type='password' name='googlePassword' placeholder='Leave blank to type in bot window' autocomplete='off' /></div>
-      <button class='btn btn-primary' type='submit' style='background:#0c7a43'><span class='btn-label'>Apply on Glassdoor (Launch Bot)</span></button>
-      <div class='run-status small' style='display:none;margin-top:8px;color:#92400e'><span class='spinner'></span>Launching Glassdoor bot... please wait (browser/console will open for Google login &amp; applying).</div>
+      <button class='btn btn-primary' type='submit' style='background:#0c7a43' {(IsHostedEnvironment() ? "disabled title='Run dashboard locally to launch bot'" : "")}><span class='btn-label'>Apply on Glassdoor (Launch Bot)</span></button>
+      <div class='run-status small' style='display:none;margin-top:8px;color:#92400e'><span class='spinner'></span><span class='run-status-text'></span></div>
+    </form>
+    <form method='post' action='/run/linkedin' class='run-form' data-label='LinkedIn' style='min-width:280px'>
+      <button class='btn btn-primary' type='submit' style='background:#0a66c2' {(IsHostedEnvironment() ? "disabled title='Run dashboard locally to launch bot'" : "")}><span class='btn-label'>Apply on LinkedIn (Launch Bot)</span></button>
+      <div class='run-status small' style='display:none;margin-top:8px;color:#92400e'><span class='spinner'></span><span class='run-status-text'></span></div>
     </form>
   </div>
-  <div class='small' style='margin-top:10px'>Uses your saved Google email from <b>My Profile</b>. Password is taken from this field first, else from saved local profile password (if remembered). It is passed only to the launched local process. Both bots share one browser profile (<code>.auth/shared-google-profile</code>) so one Google sign-in can be reused for Indeed + Glassdoor. <a href='/run/logs'>View bot run logs</a>.</div>
+  <div class='small' style='margin-top:10px'>Uses your saved Google email from <b>My Profile</b>. Password comes from the local env var / config (or saved local password in Profile). Uploaded resume is copied to Indeed/Glassdoor/LinkedIn bot folders when running locally. Bots stop before final Submit.</div>
 </div>
 <div class='row' style='margin:16px 0'>{SourceCard(indeed, "#2563eb")}{SourceCard(glassdoor, "#0f766e")}{SourceCard(linkedin, "#0a66c2")}</div>
 <div class='card'><div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:12px;flex-wrap:wrap'>
