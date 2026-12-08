@@ -80,6 +80,24 @@ static async Task<IResult> SaveUploadedResumeAsync(HttpContext ctx) {
 
 // CV preview/download endpoints intentionally removed (browser PDF handling caused unwanted download prompts).
 app.MapGet("/login", (HttpContext ctx) => IsAuth(ctx) ? Results.Redirect("/") : Page(LoginPage()));
+app.MapGet("/register", (HttpContext ctx) => IsAuth(ctx) ? Results.Redirect("/") : Page(RegisterPage()));
+app.MapPost("/register", async (HttpContext ctx) => {
+    var form = await ctx.Request.ReadFormAsync();
+    var username = (form["username"].ToString() ?? "").Trim();
+    var displayName = (form["displayName"].ToString() ?? "").Trim();
+    var password = form["password"].ToString() ?? "";
+    var confirm = form["confirmPassword"].ToString() ?? "";
+    var googleEmail = (form["googleEmail"].ToString() ?? "").Trim();
+    if (!string.Equals(password, confirm, StringComparison.Ordinal)) return Page(RegisterPage("Passwords do not match.", username, displayName, googleEmail), 400);
+    var msg = userStore.CreateUser(username, displayName, password, "User", googleEmail);
+    if (!msg.Equals("User created.", StringComparison.OrdinalIgnoreCase)) return Page(RegisterPage(msg, username, displayName, googleEmail), 400);
+    var user = userStore.Validate(username, password);
+    if (user is null) return Results.Redirect("/login?msg=" + Uri.EscapeDataString("Account created. Please login."));
+    var claims = new List<Claim> { new(ClaimTypes.Name, user.Username), new(ClaimTypes.Role, user.Role), new("displayName", user.DisplayName ?? user.Username) };
+    var props = new AuthenticationProperties { IsPersistent = true, ExpiresUtc = DateTimeOffset.UtcNow.AddDays(30), AllowRefresh = true };
+    await ctx.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)), props);
+    return Results.Redirect("/?msg=" + Uri.EscapeDataString("Account created. Welcome!"));
+});
 app.MapPost("/login", async (HttpContext ctx) => {
     var form = await ctx.Request.ReadFormAsync();
     var username = (form["username"].ToString() ?? "").Trim();
@@ -177,7 +195,11 @@ app.MapPost("/profile/password", async (HttpContext ctx) => {
     return Results.Redirect("/profile?msg=" + Uri.EscapeDataString(msg));
 });
 
-app.MapPost("/resume/upload", async (HttpContext ctx) => await SaveUploadedResumeAsync(ctx));
+app.MapGet("/resume/upload", () => Results.Redirect("/?msg=" + Uri.EscapeDataString("Use the Upload Resume form on the dashboard.")));
+app.MapPost("/resume/upload", async (HttpContext ctx) => {
+    try { return await SaveUploadedResumeAsync(ctx); }
+    catch (Exception ex) { return Results.Redirect("/?msg=" + Uri.EscapeDataString("Resume upload failed: " + ex.Message)); }
+});
 
 static bool IsHostedEnvironment() =>
     !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RENDER")) ||
@@ -408,6 +430,37 @@ input,select,textarea{{width:100%;padding:10px 12px;border:1px solid #d1d5db;bor
 </body></html>";
 }
 
+static string RegisterPage(string? error = null, string? username = null, string? displayName = null, string? googleEmail = null) {
+    var err = string.IsNullOrWhiteSpace(error) ? "" : $"<div class='error'>{Enc(error)}</div>";
+    var u = Enc(username); var d = Enc(displayName); var g = Enc(googleEmail);
+    return $@"<!doctype html><html lang='en'><head><meta charset='utf-8'/><meta name='viewport' content='width=device-width, initial-scale=1'/>
+<title>Register - JobApply Portal</title>
+<style>
+*{{box-sizing:border-box}}body{{margin:0;font-family:Segoe UI,Arial,sans-serif;background:#0f172a;min-height:100vh;display:flex;align-items:center;justify-content:center;color:#111827}}
+.card{{background:#fff;border-radius:20px;padding:28px;box-shadow:0 20px 50px rgba(0,0,0,.25);width:min(520px,94vw)}}
+h2{{margin:0 0 6px}} .muted{{color:#6b7280;margin:0 0 18px;font-size:14px}}
+label{{display:block;font-size:13px;font-weight:600;margin:10px 0 6px}}
+input{{width:100%;padding:12px 14px;border:1px solid #d1d5db;border-radius:10px;font-size:14px}}
+button{{width:100%;margin-top:18px;padding:12px 14px;border:0;border-radius:10px;background:#1d4ed8;color:#fff;font-size:15px;font-weight:700;cursor:pointer}}
+button:hover{{background:#1e40af}} .error{{background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;padding:10px 12px;border-radius:10px;margin-bottom:12px;font-size:14px}}
+.small{{margin-top:16px;font-size:12px;color:#6b7280;line-height:1.5}} a{{color:#1d4ed8}}
+</style></head><body>
+  <div class='card'>
+    <h2>Create account</h2>
+    <p class='muted'>Register to use JobApply Portal (Indeed / Glassdoor / LinkedIn tracking & local bot launch).</p>
+    {err}
+    <form method='post' action='/register'>
+      <label>Username</label><input name='username' value='{u}' autocomplete='username' required />
+      <label>Display name</label><input name='displayName' value='{d}' />
+      <label>Google email (used by bots)</label><input name='googleEmail' value='{g}' type='email' autocomplete='email' />
+      <label>Password</label><input name='password' type='password' autocomplete='new-password' required />
+      <label>Confirm password</label><input name='confirmPassword' type='password' autocomplete='new-password' required />
+      <button type='submit'>Register</button>
+    </form>
+    <div class='small'>Already have an account? <a href='/login'>Sign in</a></div>
+  </div></body></html>";
+}
+
 static string LoginPage(string? error = null, string? username = null) {
     var err = string.IsNullOrWhiteSpace(error) ? "" : $"<div class='error'>{Enc(error)}</div>";
     var u = Enc(username);
@@ -434,7 +487,7 @@ label{{display:block;font-size:13px;color:#374151;margin-bottom:6px;font-weight:
     </label>
     <button class='btn' type='submit'>Sign in</button>
   </form>
-  <div class='note'><strong>Default admin (first run):</strong> username <code>admin</code> / password <code>Admin@12345</code>. Change it after login. Save your Google account email in Profile (used for local bot runs); never store Google password in this portal.</div>
+  <div class='note'>No account? <a href='/register'>Register here</a>.<br/><strong>Default admin (first run):</strong> admin / Admin@12345. Change it after login.</div>
 </div><div class='footer'>Secure portal • Role-based access • Local automation only</div></div></body></html>";
 }
 
@@ -905,15 +958,15 @@ class UserStore {
     }
     public AppUser? GetUser(string username) { lock(_lock) return Load().FirstOrDefault(u => string.Equals(u.Username, username, StringComparison.OrdinalIgnoreCase)); }
     public List<AppUser> GetUsers() { lock(_lock) return Load().OrderBy(u => u.Username).ToList(); }
-    public string CreateUser(string username, string displayName, string password, string role) {
-        username = (username ?? "").Trim(); displayName = (displayName ?? "").Trim();
+    public string CreateUser(string username, string displayName, string password, string role, string? googleEmail = null) {
+        username = (username ?? "").Trim(); displayName = (displayName ?? "").Trim(); googleEmail = (googleEmail ?? "").Trim();
         if (username.Length < 3) return "Username must be at least 3 characters.";
         if (password.Length < 6) return "Password must be at least 6 characters.";
         role = NormalizeRole(role);
         lock(_lock) {
             var users = Load();
             if (users.Any(u => string.Equals(u.Username, username, StringComparison.OrdinalIgnoreCase))) return "Username already exists.";
-            users.Add(new AppUser { Username = username, DisplayName = string.IsNullOrWhiteSpace(displayName) ? username : displayName, Role = role, PasswordHash = HashPassword(password), CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") });
+            users.Add(new AppUser { Username = username, DisplayName = string.IsNullOrWhiteSpace(displayName) ? username : displayName, Role = role, PasswordHash = HashPassword(password), CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), GoogleEmail = googleEmail });
             Save(users); return "User created.";
         }
     }
