@@ -299,24 +299,24 @@ static (string email, string password, string note) ResolveGoogleCreds(UserStore
 
 app.MapPost("/run/indeed", async (HttpContext ctx) => {
     if (!IsAuth(ctx)) return Results.Redirect("/login");
-    var f = await ctx.Request.ReadFormAsync();
-    var pwd = f["googlePassword"].ToString() ?? "";
+    var pwd = "";
+    if (ctx.Request.HasFormContentType) { var f = await ctx.Request.ReadFormAsync(); pwd = f["googlePassword"].ToString() ?? ""; }
     var creds = ResolveGoogleCreds(userStore, ctx, pwd);
     var msg = RunBot("IndeedAutoApply", creds.email, creds.password) + " " + creds.note;
     return RunPage("Launching Indeed Bot", msg);
 });
 app.MapPost("/run/glassdoor", async (HttpContext ctx) => {
     if (!IsAuth(ctx)) return Results.Redirect("/login");
-    var f = await ctx.Request.ReadFormAsync();
-    var pwd = f["googlePassword"].ToString() ?? "";
+    var pwd = "";
+    if (ctx.Request.HasFormContentType) { var f = await ctx.Request.ReadFormAsync(); pwd = f["googlePassword"].ToString() ?? ""; }
     var creds = ResolveGoogleCreds(userStore, ctx, pwd);
     var msg = RunBot("GlassdoorAutoApply", creds.email, creds.password) + " " + creds.note;
     return RunPage("Launching Glassdoor Bot", msg);
 });
 app.MapPost("/run/linkedin", async (HttpContext ctx) => {
     if (!IsAuth(ctx)) return Results.Redirect("/login");
-    var f = await ctx.Request.ReadFormAsync();
-    var pwd = f["googlePassword"].ToString() ?? "";
+    var pwd = "";
+    if (ctx.Request.HasFormContentType) { var f = await ctx.Request.ReadFormAsync(); pwd = f["googlePassword"].ToString() ?? ""; }
     var creds = ResolveGoogleCreds(userStore, ctx, pwd);
     var msg = RunBot("LinkedInAutoApply", creds.email, creds.password) + " " + creds.note;
     return RunPage("Launching LinkedIn Bot", msg);
