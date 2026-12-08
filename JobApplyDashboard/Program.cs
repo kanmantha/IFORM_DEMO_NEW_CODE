@@ -78,7 +78,8 @@ app.MapPost("/applications/reapply-skipped", async (HttpContext ctx) => {
     string filterApp = app; string filterDate = "";
     if (scope.Equals("filtered", StringComparison.OrdinalIgnoreCase) && Uri.TryCreate("http://local" + (ret.StartsWith("/") ? ret : "/applications"), UriKind.Absolute, out var ru)) {
         var q = System.Web.HttpUtility.ParseQueryString(ru.Query);
-        if (string.IsNullOrWhiteSpace(app) || app == "all" || app == "IndeedAutoApply" || app == "GlassdoorAutoApply") filterApp = (q["app"] ?? app ?? "all");
+        var qApp = (q["app"] ?? app ?? "all").Trim();
+        if (qApp is "all" or "IndeedAutoApply" or "GlassdoorAutoApply" or "LinkedInAutoApply") filterApp = qApp;
         filterDate = q["date"] ?? "";
     } else if (scope.Equals("all", StringComparison.OrdinalIgnoreCase)) {
         filterApp = "all"; filterDate = "";
@@ -213,6 +214,14 @@ app.MapPost("/run/glassdoor", async (HttpContext ctx) => {
     var msg = RunBot("GlassdoorAutoApply", creds.email, creds.password) + " " + creds.note;
     return RunPage("Launching Glassdoor Bot", msg);
 });
+app.MapPost("/run/linkedin", async (HttpContext ctx) => {
+    if (!IsAuth(ctx)) return Results.Redirect("/login");
+    var f = await ctx.Request.ReadFormAsync();
+    var pwd = f["googlePassword"].ToString() ?? "";
+    var creds = ResolveGoogleCreds(userStore, ctx, pwd);
+    var msg = RunBot("LinkedInAutoApply", creds.email, creds.password) + " " + creds.note;
+    return RunPage("Launching LinkedIn Bot", msg);
+});
 
 app.MapGet("/run/logs", (HttpContext ctx) => {
     if (!IsAuth(ctx)) return Results.Redirect("/login");
@@ -250,11 +259,13 @@ static object[] GetSummary() {
         var last = rows.LastOrDefault()?.GetValueOrDefault("Date", "");
         return new { app = name, exists = true, total = rows.Count, applied = C("Applied"), skipped = C("Skipped"), pending = C("ReviewPending"), failed = C("Failed"), lastActivity = last, log };
     }
-    return new[] { S("IndeedAutoApply"), S("GlassdoorAutoApply") };
+    return new[] { S("IndeedAutoApply"), S("GlassdoorAutoApply"), S("LinkedInAutoApply") };
 }
 static string ResolveBase(string? appName) {
     var name = (appName ?? "").Trim();
-    name = name.Equals("glassdoor", StringComparison.OrdinalIgnoreCase) || name.Equals("GlassdoorAutoApply", StringComparison.OrdinalIgnoreCase) ? "GlassdoorAutoApply" : "IndeedAutoApply";
+    if (name.Equals("glassdoor", StringComparison.OrdinalIgnoreCase) || name.Equals("GlassdoorAutoApply", StringComparison.OrdinalIgnoreCase)) name = "GlassdoorAutoApply";
+    else if (name.Equals("linkedin", StringComparison.OrdinalIgnoreCase) || name.Equals("LinkedInAutoApply", StringComparison.OrdinalIgnoreCase)) name = "LinkedInAutoApply";
+    else name = "IndeedAutoApply";
     foreach (var candidate in new[] {
         Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", name)),
         Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), name)),
@@ -348,7 +359,7 @@ label{{display:block;font-size:13px;color:#374151;margin-bottom:6px;font-weight:
 </style></head>
 <body><div class='wrap'><div class='card'>
   <div class='brand'>JobApply Portal</div>
-  <div class='sub'>Sign in to manage Indeed &amp; Glassdoor applications, track replies, interviews, and outcomes.</div>
+  <div class='sub'>Sign in to manage Indeed, Glassdoor &amp; LinkedIn applications, track replies, interviews, and outcomes.</div>
   {err}
   <form method='post' action='/login'>
     <label for='username'>Username</label><input id='username' name='username' value='{u}' autocomplete='username' required />
@@ -414,10 +425,11 @@ static string LinkCell(string? url) {
 static string DashboardPage(HttpContext ctx, UserStore store) {
     var indeed = ReadSummary("IndeedAutoApply");
     var glassdoor = ReadSummary("GlassdoorAutoApply");
-    var totalApplied = indeed.appliedCount + glassdoor.appliedCount;
-    var totalReplies = indeed.replies + glassdoor.replies;
-    var totalInterviews = indeed.interviews + glassdoor.interviews;
-    var totalSuccess = indeed.successful + glassdoor.successful;
+    var linkedin = ReadSummary("LinkedInAutoApply");
+    var totalApplied = indeed.appliedCount + glassdoor.appliedCount + linkedin.appliedCount;
+    var totalReplies = indeed.replies + glassdoor.replies + linkedin.replies;
+    var totalInterviews = indeed.interviews + glassdoor.interviews + linkedin.interviews;
+    var totalSuccess = indeed.successful + glassdoor.successful + linkedin.successful;
     var runMsg = (ctx.Request.Query["msg"].ToString() ?? "").Trim();
     string Stat(string label, string value, string sub, string color="#1d4ed8") => $@"
       <div class='card'><div class='stat-label'>{Enc(label)}</div><div class='stat-value' style='color:{color}'>{Enc(value)}</div><div class='stat-sub'>{Enc(sub)}</div></div>";
@@ -484,7 +496,7 @@ static string DashboardPage(HttpContext ctx, UserStore store) {
   </div>
   <div class='small' style='margin-top:10px'>Uses your saved Google email from <b>My Profile</b>. Password is taken from this field first, else from saved local profile password (if remembered). It is passed only to the launched local process. Both bots share one browser profile (<code>.auth/shared-google-profile</code>) so one Google sign-in can be reused for Indeed + Glassdoor. <a href='/run/logs'>View bot run logs</a>.</div>
 </div>
-<div class='row' style='margin:16px 0'>{SourceCard(indeed, "#2563eb")}{SourceCard(glassdoor, "#0f766e")}</div>
+<div class='row' style='margin:16px 0'>{SourceCard(indeed, "#2563eb")}{SourceCard(glassdoor, "#0f766e")}{SourceCard(linkedin, "#0a66c2")}</div>
 <div class='card'><div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:12px;flex-wrap:wrap'>
   <h3 class='section-title' style='margin:0'>Recent Activity</h3><div style='display:flex;gap:8px;flex-wrap:wrap'><a class='btn' href='/reports'>Reports &amp; Analytics</a><a class='btn' href='/applications'>All applications</a></div></div>
   <div class='table-wrap'><table><thead><tr><th>Date</th><th>Source</th><th>Company</th><th>Role</th><th>Status</th><th>Job URL</th></tr></thead><tbody>{recentRows}</tbody></table></div></div>
@@ -503,12 +515,14 @@ static string ApplicationsPage(HttpContext ctx, UserStore store, string? appFilt
     var bulk = $@"<form method='post' action='/applications/reapply-skipped' style='margin:10px 0 0;display:flex;gap:8px;align-items:end;flex-wrap:wrap'>
       <input type='hidden' name='return' value='{Enc($"/applications?app={Uri.EscapeDataString(app)}&status={Uri.EscapeDataString(status)}&date={Uri.EscapeDataString(date)}")}'/>
       <div class='field' style='min-width:180px'><label>Bulk action</label><select name='scope'><option value='filtered'>Skipped in current filter</option><option value='all'>All skipped (all sources/dates)</option></select></div>
-      <div class='field' style='min-width:180px'><label>Source for bulk</label><select name='app'><option value='{Enc(app)}'>Use current source filter</option><option value='all'>All sources</option><option value='IndeedAutoApply'>Indeed</option><option value='GlassdoorAutoApply'>Glassdoor</option></select></div>
+      <div class='field' style='min-width:180px'><label>Source for bulk</label><select name='app'><option value='{Enc(app)}'>Use current source filter</option><option value='all'>All sources</option><option value='IndeedAutoApply'>Indeed</option><option value='GlassdoorAutoApply'>Glassdoor</option><option value='LinkedInAutoApply'>LinkedIn</option></select></div>
       <div class='field' style='min-width:180px'><label>&nbsp;</label><button class='btn btn-warn' type='submit'>Reapply all skipped</button></div>
     </form>";
     IEnumerable<Dictionary<string,string>> rows = new List<Dictionary<string,string>>();
     if (app.Equals("all", StringComparison.OrdinalIgnoreCase) || app.Equals("IndeedAutoApply", StringComparison.OrdinalIgnoreCase)) rows = rows.Concat(GetRows("IndeedAutoApply"));
     if (app.Equals("all", StringComparison.OrdinalIgnoreCase) || app.Equals("GlassdoorAutoApply", StringComparison.OrdinalIgnoreCase)) rows = rows.Concat(GetRows("GlassdoorAutoApply"));
+    if (app.Equals("all", StringComparison.OrdinalIgnoreCase) || app.Equals("LinkedInAutoApply", StringComparison.OrdinalIgnoreCase)) rows = rows.Concat(GetRows("LinkedInAutoApply"));
+    if (app.Equals("all", StringComparison.OrdinalIgnoreCase) || app.Equals("LinkedInAutoApply", StringComparison.OrdinalIgnoreCase)) rows = rows.Concat(GetRows("LinkedInAutoApply"));
     if (!status.Equals("all", StringComparison.OrdinalIgnoreCase)) rows = rows.Where(r => string.Equals(r.GetValueOrDefault("Status"), status, StringComparison.OrdinalIgnoreCase));
     if (!string.IsNullOrWhiteSpace(date)) rows = rows.Where(r => OnDate(r.GetValueOrDefault("Date"), date));
     var list = rows.OrderByDescending(r => r.GetValueOrDefault("Date","")).ToList();
@@ -531,7 +545,7 @@ static string ApplicationsPage(HttpContext ctx, UserStore store, string? appFilt
     var body = $@"
 <div class='card'>
   <form method='get' action='/applications' class='toolbar'>
-    <div class='field'><label>Source</label><select name='app'>{Opt("all","All sources", app)}{Opt("IndeedAutoApply","Indeed", app)}{Opt("GlassdoorAutoApply","Glassdoor", app)}</select></div>
+    <div class='field'><label>Source</label><select name='app'>{Opt("all","All sources", app)}{Opt("IndeedAutoApply","Indeed", app)}{Opt("GlassdoorAutoApply","Glassdoor", app)}{Opt("LinkedInAutoApply","LinkedIn", app)}</select></div>
     <div class='field'><label>Status</label><select name='status'>{Opt("all","All statuses", status)}{Opt("Reapply","Reapply", status)}{Opt("Applied","Applied", status)}{Opt("ReviewPending","Review Pending", status)}{Opt("Replied","Replied", status)}{Opt("Interview","Interview", status)}{Opt("Successful","Successful", status)}{Opt("NoReply","No Reply", status)}{Opt("Skipped","Skipped", status)}{Opt("Failed","Failed", status)}</select></div>
     <div class='field'><label>Date</label><input type='date' name='date' value='{Enc(FmtDateInput(date))}' /></div>
     <div class='field'><label>&nbsp;</label><button class='btn btn-primary' type='submit'>Filter</button></div>
@@ -551,6 +565,8 @@ static string ReportsPage(HttpContext ctx, UserStore store) {
     IEnumerable<Dictionary<string,string>> rows = new List<Dictionary<string,string>>();
     if (app.Equals("all", StringComparison.OrdinalIgnoreCase) || app.Equals("IndeedAutoApply", StringComparison.OrdinalIgnoreCase)) rows = rows.Concat(GetRows("IndeedAutoApply"));
     if (app.Equals("all", StringComparison.OrdinalIgnoreCase) || app.Equals("GlassdoorAutoApply", StringComparison.OrdinalIgnoreCase)) rows = rows.Concat(GetRows("GlassdoorAutoApply"));
+    if (app.Equals("all", StringComparison.OrdinalIgnoreCase) || app.Equals("LinkedInAutoApply", StringComparison.OrdinalIgnoreCase)) rows = rows.Concat(GetRows("LinkedInAutoApply"));
+    if (app.Equals("all", StringComparison.OrdinalIgnoreCase) || app.Equals("LinkedInAutoApply", StringComparison.OrdinalIgnoreCase)) rows = rows.Concat(GetRows("LinkedInAutoApply"));
     var all = rows.ToList();
     var filtered = all.Where(r => OnDate(r.GetValueOrDefault("Date"), date) && InRange(r.GetValueOrDefault("Date"), from, to)).ToList();
     int C(IEnumerable<Dictionary<string,string>> src, string srcName, string status) => src.Count(r => (srcName=="all" || string.Equals(r.GetValueOrDefault("__App"), srcName, StringComparison.OrdinalIgnoreCase)) && string.Equals(r.GetValueOrDefault("Status"), status, StringComparison.OrdinalIgnoreCase));
@@ -576,6 +592,7 @@ static string ReportsPage(HttpContext ctx, UserStore store) {
             Date = g.Key,
             Indeed = g.Count(r => r.GetValueOrDefault("__App")=="IndeedAutoApply" && (r.GetValueOrDefault("Status")=="Applied" || r.GetValueOrDefault("Status")=="ReviewPending")),
             Glassdoor = g.Count(r => r.GetValueOrDefault("__App")=="GlassdoorAutoApply" && (r.GetValueOrDefault("Status")=="Applied" || r.GetValueOrDefault("Status")=="ReviewPending")),
+            LinkedIn = g.Count(r => r.GetValueOrDefault("__App")=="LinkedInAutoApply" && (r.GetValueOrDefault("Status")=="Applied" || r.GetValueOrDefault("Status")=="ReviewPending")),
             Replied = g.Count(r => r.GetValueOrDefault("Status")=="Replied"),
             Interview = g.Count(r => r.GetValueOrDefault("Status")=="Interview"),
             Successful = g.Count(r => r.GetValueOrDefault("Status")=="Successful" || r.GetValueOrDefault("Status")=="Offer"),
@@ -598,7 +615,7 @@ static string ReportsPage(HttpContext ctx, UserStore store) {
 <div class='card'>
   <h3 class='section-title'>Report Filters</h3>
   <form method='get' action='/reports' class='toolbar'>
-    <div class='field'><label>Source</label><select name='app'>{Opt("all","All sources", app)}{Opt("IndeedAutoApply","Indeed", app)}{Opt("GlassdoorAutoApply","Glassdoor", app)}</select></div>
+    <div class='field'><label>Source</label><select name='app'>{Opt("all","All sources", app)}{Opt("IndeedAutoApply","Indeed", app)}{Opt("GlassdoorAutoApply","Glassdoor", app)}{Opt("LinkedInAutoApply","LinkedIn", app)}</select></div>
     <div class='field'><label>Specific date</label><input type='date' name='date' value='{Enc(FmtDateInput(date))}' /></div>
     <div class='field'><label>From</label><input type='date' name='from' value='{Enc(FmtDateInput(from))}' /></div>
     <div class='field'><label>To</label><input type='date' name='to' value='{Enc(FmtDateInput(to))}' /></div>
@@ -621,7 +638,7 @@ static string ReportsPage(HttpContext ctx, UserStore store) {
 <div class='card'>
   <h3 class='section-title'>Date-wise Analytics</h3>
   <div class='table-wrap'><table>
-    <thead><tr><th>Date</th><th>Indeed</th><th>Glassdoor</th><th>Total Applied</th><th>Replies</th><th>Interviews</th><th>Successful</th><th>No Reply</th><th>Skipped</th><th>Failed</th></tr></thead>
+    <thead><tr><th>Date</th><th>Indeed</th><th>Glassdoor</th><th>LinkedIn</th><th>Total Applied</th><th>Replies</th><th>Interviews</th><th>Successful</th><th>No Reply</th><th>Skipped</th><th>Failed</th></tr></thead>
     <tbody>{dateRows}</tbody>
   </table></div>
 </div>
@@ -750,9 +767,9 @@ static string EscCsv(string? value) {
 
 static string BulkReapplySkipped(string appFilter, string dateFilter, string updatedBy) {
     var apps = new List<string>();
-    if (appFilter.Equals("all", StringComparison.OrdinalIgnoreCase)) { apps.Add("IndeedAutoApply"); apps.Add("GlassdoorAutoApply"); }
-    else if (appFilter.Equals("IndeedAutoApply", StringComparison.OrdinalIgnoreCase) || appFilter.Equals("GlassdoorAutoApply", StringComparison.OrdinalIgnoreCase)) apps.Add(appFilter);
-    else { apps.Add("IndeedAutoApply"); apps.Add("GlassdoorAutoApply"); }
+    if (appFilter.Equals("all", StringComparison.OrdinalIgnoreCase)) { apps.Add("IndeedAutoApply"); apps.Add("GlassdoorAutoApply"); apps.Add("LinkedInAutoApply"); }
+    else if (appFilter.Equals("IndeedAutoApply", StringComparison.OrdinalIgnoreCase) || appFilter.Equals("GlassdoorAutoApply", StringComparison.OrdinalIgnoreCase) || appFilter.Equals("LinkedInAutoApply", StringComparison.OrdinalIgnoreCase)) apps.Add(appFilter);
+    else { apps.Add("IndeedAutoApply"); apps.Add("GlassdoorAutoApply"); apps.Add("LinkedInAutoApply"); }
 
     int changed = 0; int files = 0;
     foreach (var appName in apps) {
