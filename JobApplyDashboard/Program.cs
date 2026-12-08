@@ -179,6 +179,7 @@ app.MapPost("/users/reset-password", async (HttpContext ctx) => {
 });
 
 app.MapGet("/reports", (HttpContext ctx) => IsAuth(ctx) ? Page(ReportsPage(ctx, userStore)) : Results.Redirect("/login"));
+app.MapGet("/local-run", (HttpContext ctx) => IsAuth(ctx) ? Page(LocalRunPage(ctx, userStore)) : Results.Redirect("/login"));
 app.MapGet("/profile", (HttpContext ctx) => IsAuth(ctx) ? Page(ProfilePage(ctx, userStore, ctx.Request.Query["msg"].ToString())) : Results.Redirect("/login"));
 app.MapPost("/profile", async (HttpContext ctx) => {
     if (!IsAuth(ctx)) return Results.Redirect("/login");
@@ -390,7 +391,7 @@ static string Layout(HttpContext ctx, UserStore store, string title, string acti
     var gEmail = Enc(me?.GoogleEmail ?? "");
     var isAdmin = ctx.User.IsInRole("Admin");
     string Nav(string key, string href, string label) => $"<a class='nav-link {(active==key?"active":"")}' href='{href}'>{Enc(label)}</a>";
-    var nav = Nav("dashboard","/","Dashboard") + Nav("apps","/applications","Applications") + Nav("reports","/reports","Reports & Analytics") + (isAdmin ? Nav("users","/users","User Management") : "") + Nav("profile","/profile","My Profile");
+    var nav = Nav("dashboard","/","Dashboard") + Nav("apps","/applications","Applications") + Nav("reports","/reports","Reports & Analytics") + Nav("localrun","/local-run","Local Run Setup") + (isAdmin ? Nav("users","/users","User Management") : "") + Nav("profile","/profile","My Profile");
     var msgHtml = string.IsNullOrWhiteSpace(message) ? "" : $"<div class='alert'>{Enc(message)}</div>";
     var initial = Enc((name.Length>0?name.Substring(0,1):"U").ToUpper());
     var gline = string.IsNullOrWhiteSpace(gEmail) ? "" : $"<div class='small' style='color:#94a3b8;margin-top:4px'>{gEmail}</div>";
@@ -821,6 +822,39 @@ static string UsersPage(HttpContext ctx, UserStore store, string? msg) {
     <button class='btn' type='submit'>Reset password</button>
   </form></div></div>";
     return Layout(ctx, store, "User Management", "users", body, msg);
+}
+
+static string LocalRunPage(HttpContext ctx, UserStore store) {
+    var hosted = IsHostedEnvironment();
+    var body = $@"
+<div class='card'>
+  <h3 class='section-title'>Run Auto-Apply on Your Local Windows PC</h3>
+  <div class='small'>Render hosts this dashboard only. Real browser auto-apply (Indeed/Glassdoor/LinkedIn) must run on your local Windows PC because it needs your desktop browser.</div>
+  {(hosted ? "<div class='alert-warn' style='margin-top:12px'><b>You are on hosted Render now.</b> Use these steps, then run the same dashboard locally to launch bots.</div>" : "<div class='notice' style='margin-top:12px'><b>You are running locally.</b> You can use the Apply buttons on Dashboard.</div>")}
+</div>
+<div class='row' style='margin-top:16px'>
+  <div class='card col'>
+    <h3 class='section-title'>Steps</h3>
+    <ol style='margin:0 0 0 18px;line-height:1.8'>
+      <li>Open the project folder on your Windows PC.</li>
+      <li>Double-click <code>start-dashboard.cmd</code><br/><span class='small'>or run: <code>dotnet run --project JobApplyDashboard --urls http://localhost:5080</code></span></li>
+      <li>Open <a href='http://localhost:5080/' target='_blank'>http://localhost:5080/</a></li>
+      <li>Sign in/register, upload resume, set Google email in <b>My Profile</b>.</li>
+      <li>Click <b>Apply on Indeed / Glassdoor / LinkedIn</b>.</li>
+      <li>If Google asks for 2FA/CAPTCHA, complete it manually in the opened browser. The bot stops before final Submit.</li>
+    </ol>
+  </div>
+  <div class='card col'>
+    <h3 class='section-title'>What works where</h3>
+    <table><thead><tr><th>Feature</th><th>Render</th><th>Local PC</th></tr></thead><tbody>
+      <tr><td>Login / Register / Users</td><td>Yes</td><td>Yes</td></tr>
+      <tr><td>Resume upload</td><td>Yes (temporary storage)</td><td>Yes (copied to bot folders)</td></tr>
+      <tr><td>Status / logs / reports</td><td>Yes</td><td>Yes</td></tr>
+      <tr><td>Open browser + auto-apply bot</td><td><b>No</b></td><td><b>Yes</b></td></tr>
+    </tbody></table>
+  </div>
+</div>";
+    return Layout(ctx, store, "Local Run Setup", "localrun", body);
 }
 static string ProfilePage(HttpContext ctx, UserStore store, string? msg) {
     var user = store.GetUser(ctx.User.Identity?.Name ?? "");
