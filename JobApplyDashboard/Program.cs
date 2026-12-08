@@ -256,14 +256,14 @@ static string RunBot(string appName, string googleEmail, string googlePassword)
         var psi = new System.Diagnostics.ProcessStartInfo
         {
             FileName = "cmd.exe",
-            Arguments = $"/c start \"{appName}\" cmd.exe /k \"{launcherPath}\"",
+            Arguments = $"/c start \"\" \"{launcherPath}\"",
             WorkingDirectory = projectDir,
-            UseShellExecute = true,
-            CreateNoWindow = false
+            UseShellExecute = false,
+            CreateNoWindow = true
         };
 
         System.Diagnostics.Process.Start(psi);
-        return $"STARTED: {appName} launched in a separate console window. Complete Google sign-in/CAPTCHA in that window if prompted. If no window appears, run this file manually: {launcherPath}";
+        return $"STARTED: {appName} launch requested. A console window should open. Complete Google sign-in/CAPTCHA there if prompted. If no window appears, double-click this file: {launcherPath} . Manual fallback: open cmd, run: cd /d \"{projectDir}\" && dotnet run";
     }
     catch (Exception ex)
     {
