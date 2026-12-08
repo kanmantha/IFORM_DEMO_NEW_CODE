@@ -118,3 +118,13 @@ Icon
 
 # User-specific
 *.local
+
+# Local auth/profile/logs
+.auth/
+**/.auth/
+**/users.json
+**/run-logs/
+**/applied_jobs.csv
+**/resume.pdf
+**/bin/
+**/obj/
